@@ -1,0 +1,979 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Polar Blast - Free HTML5 Game</title>
+  <meta name="description" content="Play Polar Blast - Swipe to launch a frozen orb and break bricks while the camera zooms with intensity.">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <meta name="theme-color" content="#0a1628">
+
+  <!-- Open Graph -->
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Polar Blast - Free HTML5 Game">
+  <meta property="og:description" content="Play Polar Blast - Swipe to launch a frozen orb and break bricks while the camera zooms with intensity.">
+  <meta property="og:url" content="https://balinti.github.io/polar-blast/">
+  <meta property="og:image" content="https://balinti.github.io/polar-blast/og.png">
+
+  <!-- Twitter Card -->
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Polar Blast - Free HTML5 Game">
+  <meta name="twitter:description" content="Play Polar Blast - Swipe to launch a frozen orb and break bricks while the camera zooms with intensity.">
+  <meta name="twitter:image" content="https://balinti.github.io/polar-blast/og.png">
+
+  <link rel="canonical" href="https://balinti.github.io/polar-blast/">
+
+  <!-- AdSense -->
+  <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-4099346100621490" crossorigin="anonymous"></script>
+
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%;
+      background: #050d1a;
+      display: flex; flex-direction: column;
+      align-items: center; justify-content: flex-start;
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      color: #cde;
+      overflow-x: hidden;
+    }
+    #game-wrap {
+      position: relative;
+      width: 100%;
+      max-width: 420px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+    #gameCanvas {
+      display: block;
+      width: 100%;
+      max-width: 420px;
+      max-height: 750px;
+      touch-action: none;
+      cursor: crosshair;
+    }
+    #info-block {
+      width: 100%;
+      max-width: 420px;
+      padding: 14px 18px;
+      background: rgba(10,22,40,0.85);
+      border-top: 1px solid rgba(100,180,255,0.15);
+      font-size: 13px;
+      line-height: 1.6;
+      color: #8ab4d4;
+    }
+    #info-block h2 { font-size: 15px; color: #a0d8ff; margin-bottom: 4px; }
+    #info-block a { color: #60a8d8; text-decoration: none; }
+    #info-block a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+<div id="game-wrap">
+  <canvas id="gameCanvas"></canvas>
+  <div id="info-block">
+    <h2>Polar Blast — Avalanche Shot</h2>
+    <p>Tap &amp; drag to aim, release to fire a stream of ice pellets. Break bricks before they reach the danger line. Freeze chains &amp; shatter combos score big. Collect Snow Orbs to increase your pellet count. How long can you survive the avalanche?</p>
+    <p style="margin-top:6px;font-size:11px;color:#567;"><a href="#" onclick="return false;">Privacy Policy</a> &nbsp;|&nbsp; Free to play, no download required.</p>
+  </div>
+</div>
+
+<script>
+(function() {
+'use strict';
+
+// ─── Constants ────────────────────────────────────────────────────────────────
+const BEST_KEY = 'polarBlast_best_v1';
+const COLS = 7;
+const ROWS_VISIBLE = 10;
+const DANGER_ROW = 9; // 0-indexed from top; bricks here = game over
+const BRICK_GAP = 3;
+const PELLET_R = 5;
+const ORBS_R = 10;
+const BASE_PELLET_SPEED = 9;
+const MAX_PELLET_SPEED = 14;
+const HIT_STOP_MS = 45;
+const COMBO_WINDOW = 500; // ms
+const TRAIL_LEN = 8;
+const FREEZE_TURNS = 1;
+
+// ─── Canvas Setup ─────────────────────────────────────────────────────────────
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+let W, H, BW, BH, TOP_PAD, BOTTOM_PAD, LAUNCH_Y;
+let dpr = window.devicePixelRatio || 1;
+
+function resize() {
+  const wrap = document.getElementById('game-wrap');
+  const maxW = Math.min(420, wrap.clientWidth);
+  const maxH = Math.min(750, window.innerHeight - 120);
+  W = maxW; H = maxH;
+  canvas.width = W * dpr;
+  canvas.height = H * dpr;
+  canvas.style.width = W + 'px';
+  canvas.style.height = H + 'px';
+  ctx.scale(dpr, dpr);
+  TOP_PAD = H * 0.08;
+  BOTTOM_PAD = H * 0.12;
+  LAUNCH_Y = H - BOTTOM_PAD * 0.5;
+  BW = (W - BRICK_GAP * (COLS + 1)) / COLS;
+  BH = BW * 0.55;
+}
+resize();
+window.addEventListener('resize', () => { resize(); });
+
+// ─── State ────────────────────────────────────────────────────────────────────
+let state = 'start';
+let score = 0;
+let best = parseInt(localStorage.getItem(BEST_KEY) || '0');
+let turn = 0;
+let pelletCount = 1;
+let launchX = W / 2;
+let bricks = [];
+let pickups = [];
+let pellets = [];
+let particles = [];
+let floatTexts = [];
+let shakeFrames = 0;
+let shakeMag = 0;
+let aimActive = false;
+let aimX = W / 2, aimY = H / 2;
+let firing = false;
+let firingQueue = 0;
+let firedCount = 0;
+let fireDelay = 0;
+let fireDX = 0, fireDY = 0;
+let pelletSpeed = BASE_PELLET_SPEED;
+let comboCount = 0;
+let lastHitTime = 0;
+let hitStopUntil = 0;
+let hue = 180;
+let turnReady = true; // can start new turn
+let allLanded = false;
+let landedX = null;
+
+// ─── Utilities ────────────────────────────────────────────────────────────────
+function rng(min, max) { return Math.random() * (max - min) + min; }
+function irng(min, max) { return Math.floor(rng(min, max + 1)); }
+function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+function hslStr(h, s, l, a = 1) {
+  return a < 1 ? `hsla(${h},${s}%,${l}%,${a})` : `hsl(${h},${s}%,${l}%)`;
+}
+
+function lerpColor(t) {
+  // brick color based on hue cycling + turn
+  const h = (hue + t * 40) % 360;
+  return hslStr(h, 80, 55);
+}
+
+// ─── Brick & Pickup Factories ─────────────────────────────────────────────────
+function brickX(col) { return BRICK_GAP + col * (BW + BRICK_GAP); }
+function brickY(row) { return TOP_PAD + row * (BH + BRICK_GAP); }
+
+function makeRow(rowIndex) {
+  const newBricks = [];
+  const baseHP = Math.max(1, Math.floor(turn * 1.1 + 1));
+  const frostedChance = Math.min(0.4, 0.05 + turn * 0.015);
+  const skipChance = 0.25;
+  const pickupChance = Math.max(0.06, 0.18 - turn * 0.003);
+
+  for (let c = 0; c < COLS; c++) {
+    if (Math.random() < skipChance) continue;
+    if (Math.random() < pickupChance) {
+      pickups.push({ col: c, row: rowIndex, x: brickX(c) + BW / 2, y: brickY(rowIndex), alive: true });
+      continue;
+    }
+    const frosted = Math.random() < frostedChance;
+    const hp = irng(baseHP, baseHP + Math.floor(turn / 3) + 1);
+    newBricks.push({
+      col: c, row: rowIndex,
+      x: brickX(c), y: brickY(rowIndex),
+      w: BW, h: BH,
+      hp, maxHP: hp,
+      frosted,
+      frozen: false,
+      freezeTurns: 0,
+      brittle: false,
+      hue: (hue + c * 25 + turn * 7) % 360,
+      shakeX: 0, shakeY: 0,
+      alive: true
+    });
+  }
+  return newBricks;
+}
+
+function advanceRows() {
+  // Move all bricks and pickups down by one row
+  bricks.forEach(b => {
+    b.row++;
+    b.y = brickY(b.row);
+  });
+  pickups.forEach(p => {
+    p.row++;
+    p.y = brickY(p.row);
+  });
+}
+
+function checkGameOver() {
+  return bricks.some(b => b.alive && b.row >= DANGER_ROW);
+}
+
+function spawnRow() {
+  const newBricks = makeRow(0);
+  bricks = bricks.concat(newBricks);
+}
+
+function initGame() {
+  score = 0; turn = 0; pelletCount = 1;
+  launchX = W / 2;
+  bricks = []; pickups = []; pellets = [];
+  particles = []; floatTexts = [];
+  shakeFrames = 0; shakeMag = 0;
+  aimActive = false; firing = false;
+  firingQueue = 0; firedCount = 0;
+  fireDX = 0; fireDY = 0;
+  pelletSpeed = BASE_PELLET_SPEED;
+  comboCount = 0; lastHitTime = 0;
+  turnReady = true; allLanded = false; landedX = null;
+  hue = 180;
+  // Spawn initial rows
+  for (let r = 2; r < 6; r++) {
+    const row = makeRow(r);
+    bricks = bricks.concat(row);
+    pickups = pickups.concat([]); // pickups added inside makeRow
+  }
+  // Fix: makeRow uses `pickups.push` directly, so we need to reset first
+  bricks = []; pickups = [];
+  for (let r = 2; r < 6; r++) {
+    const row = makeRow(r);
+    bricks = bricks.concat(row);
+  }
+}
+
+// ─── Particles ────────────────────────────────────────────────────────────────
+function spawnHitPuff(x, y, h) {
+  for (let i = 0; i < 6; i++) {
+    const ang = rng(0, Math.PI * 2);
+    const spd = rng(1.5, 4);
+    particles.push({
+      x, y, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd,
+      r: rng(2, 5), life: 1, decay: rng(0.05, 0.1),
+      hue: h, sat: 70, lit: 70, type: 'puff'
+    });
+  }
+}
+
+function spawnShardParticles(x, y, w, h, hue) {
+  for (let i = 0; i < 14; i++) {
+    const ang = rng(0, Math.PI * 2);
+    const spd = rng(2, 7);
+    particles.push({
+      x: x + w / 2, y: y + h / 2,
+      vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd - 2,
+      r: rng(3, 8), life: 1, decay: rng(0.025, 0.055),
+      hue, sat: 85, lit: 75, type: 'shard',
+      ang: rng(0, Math.PI * 2), spin: rng(-0.2, 0.2)
+    });
+  }
+}
+
+function spawnFreezeParticles(x, y, w, h) {
+  for (let i = 0; i < 8; i++) {
+    const ang = rng(0, Math.PI * 2);
+    const spd = rng(1, 3.5);
+    particles.push({
+      x: x + w / 2, y: y + h / 2,
+      vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd,
+      r: rng(2, 6), life: 1, decay: rng(0.03, 0.07),
+      hue: 195, sat: 90, lit: 80, type: 'puff'
+    });
+  }
+}
+
+function spawnOrbCollect(x, y) {
+  for (let i = 0; i < 10; i++) {
+    const ang = rng(0, Math.PI * 2);
+    const spd = rng(2, 5);
+    particles.push({
+      x, y, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd - 1,
+      r: rng(3, 7), life: 1, decay: rng(0.035, 0.07),
+      hue: 195, sat: 100, lit: 85, type: 'puff'
+    });
+  }
+}
+
+function spawnFloatText(x, y, text, h = 60) {
+  floatTexts.push({ x, y, text, life: 1, decay: 0.025, hue: h });
+}
+
+// ─── Trail ────────────────────────────────────────────────────────────────────
+// each pellet stores trail positions
+function makePellet(x, y, dx, dy) {
+  return {
+    x, y, dx, dy,
+    trail: [],
+    alive: true,
+    landed: false
+  };
+}
+
+// ─── Physics ──────────────────────────────────────────────────────────────────
+function updatePellets(dt) {
+  const now = performance.now();
+  if (now < hitStopUntil) return;
+
+  pellets.forEach(p => {
+    if (!p.alive) return;
+
+    // Trail
+    p.trail.push({ x: p.x, y: p.y });
+    if (p.trail.length > TRAIL_LEN) p.trail.shift();
+
+    p.x += p.dx;
+    p.y += p.dy;
+
+    // Wall bounces
+    if (p.x - PELLET_R < 0) { p.x = PELLET_R; p.dx = Math.abs(p.dx); }
+    if (p.x + PELLET_R > W) { p.x = W - PELLET_R; p.dx = -Math.abs(p.dx); }
+    // Top wall
+    if (p.y - PELLET_R < TOP_PAD) { p.y = TOP_PAD + PELLET_R; p.dy = Math.abs(p.dy); }
+
+    // Bottom — land
+    if (p.y + PELLET_R >= LAUNCH_Y) {
+      p.y = LAUNCH_Y - PELLET_R;
+      p.alive = false;
+      p.landed = true;
+      if (landedX === null) landedX = p.x;
+      return;
+    }
+
+    // Brick collisions
+    bricks.forEach(b => {
+      if (!b.alive) return;
+      if (b.frozen && b.freezeTurns > 0) {
+        // frozen bricks are brittle — still collidable
+      }
+      if (p.x + PELLET_R > b.x && p.x - PELLET_R < b.x + b.w &&
+          p.y + PELLET_R > b.y && p.y - PELLET_R < b.y + b.h) {
+
+        // Bounce
+        const overlapX = Math.min(p.x + PELLET_R - b.x, b.x + b.w - (p.x - PELLET_R));
+        const overlapY = Math.min(p.y + PELLET_R - b.y, b.y + b.h - (p.y - PELLET_R));
+        if (overlapX < overlapY) { p.dx *= -1; p.x += p.dx > 0 ? overlapX : -overlapX; }
+        else { p.dy *= -1; p.y += p.dy > 0 ? overlapY : -overlapY; }
+
+        // Damage
+        const dmg = b.brittle ? 2 : 1;
+        b.hp -= dmg;
+        score += dmg * 10;
+        spawnHitPuff(p.x, p.y, b.hue);
+
+        // Combo
+        const t = performance.now();
+        if (t - lastHitTime < COMBO_WINDOW) {
+          comboCount++;
+        } else {
+          comboCount = 1;
+        }
+        lastHitTime = t;
+
+        // Frosted brick — freeze adjacents on first hit
+        if (b.frosted && !b.frozen && b.hp > 0) {
+          b.frosted = false;
+          freezeAdjacent(b);
+          spawnFreezeParticles(b.x, b.y, b.w, b.h);
+          spawnFloatText(b.x + b.w / 2, b.y, 'FROZEN!', 195);
+        }
+
+        // Brittle shatter on combo >= 4
+        if ((b.brittle || b.frozen) && comboCount >= 4 && b.hp > 0) {
+          const aoe = Math.ceil(b.hp * 0.4);
+          b.hp -= aoe;
+          score += aoe * 15;
+          spawnFloatText(b.x + b.w / 2, b.y, 'SHATTER!', 60);
+          shakeFrames = 8; shakeMag = 4;
+          hitStopUntil = performance.now() + HIT_STOP_MS;
+          // AoE damage to adjacent
+          aoeShatter(b, aoe);
+        }
+
+        if (b.hp <= 0) {
+          b.alive = false;
+          score += 50 + turn * 5;
+          spawnShardParticles(b.x, b.y, b.w, b.h, b.hue);
+          if (comboCount >= 6) spawnFloatText(b.x + b.w / 2, b.y - 10, 'AVALANCHE!', 30);
+        }
+      }
+    });
+
+    // Pickup collisions
+    pickups.forEach(pk => {
+      if (!pk.alive) return;
+      const dx = p.x - pk.x, dy = p.y - pk.y;
+      if (Math.sqrt(dx * dx + dy * dy) < PELLET_R + ORBS_R) {
+        pk.alive = false;
+        pelletCount++;
+        score += 100;
+        spawnOrbCollect(pk.x, pk.y);
+        spawnFloatText(pk.x, pk.y - 10, '+1 ORB', 195);
+      }
+    });
+  });
+}
+
+function freezeAdjacent(b) {
+  const adj = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+  adj.forEach(([dc, dr]) => {
+    const nc = b.col + dc, nr = b.row + dr;
+    const nb = bricks.find(x => x.alive && x.col === nc && x.row === nr);
+    if (nb) {
+      nb.frozen = true;
+      nb.brittle = true;
+      nb.freezeTurns = FREEZE_TURNS;
+    }
+  });
+}
+
+function aoeShatter(b, dmg) {
+  const adj = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+  adj.forEach(([dc, dr]) => {
+    const nc = b.col + dc, nr = b.row + dr;
+    const nb = bricks.find(x => x.alive && x.col === nc && x.row === nr);
+    if (nb) {
+      nb.hp -= dmg;
+      score += dmg * 10;
+      spawnShardParticles(nb.x, nb.y, nb.w, nb.h, nb.hue);
+      if (nb.hp <= 0) {
+        nb.alive = false;
+        score += 50 + turn * 5;
+      }
+    }
+  });
+}
+
+// ─── Turn Logic ───────────────────────────────────────────────────────────────
+function startFiring(dx, dy) {
+  if (!turnReady) return;
+  const mag = Math.sqrt(dx * dx + dy * dy);
+  if (mag < 0.01) return;
+  fireDX = dx / mag;
+  fireDY = dy / mag;
+  firingQueue = pelletCount;
+  firedCount = 0;
+  firing = true;
+  turnReady = false;
+  allLanded = false;
+  landedX = null;
+  turn++;
+  hue = (hue + 15) % 360;
+  pelletSpeed = Math.min(MAX_PELLET_SPEED, BASE_PELLET_SPEED + turn * 0.05);
+}
+
+function endTurn() {
+  // Move launch X to first landed pellet
+  if (landedX !== null) launchX = clamp(landedX, PELLET_R * 2, W - PELLET_R * 2);
+
+  // Thaw frozen bricks
+  bricks.forEach(b => {
+    if (b.frozen) {
+      b.freezeTurns--;
+      if (b.freezeTurns <= 0) {
+        b.frozen = false;
+        b.brittle = false;
+      }
+    }
+  });
+
+  // Advance rows
+  advanceRows();
+
+  // Check game over
+  if (checkGameOver()) {
+    if (score > best) { best = score; localStorage.setItem(BEST_KEY, best); }
+    state = 'gameover';
+    shakeFrames = 20; shakeMag = 8;
+    return;
+  }
+
+  // Spawn new row at top
+  spawnRow();
+
+  // Clean dead
+  bricks = bricks.filter(b => b.alive);
+  pickups = pickups.filter(p => p.alive);
+
+  turnReady = true;
+  firingQueue = 0;
+  firedCount = 0;
+  pellets = [];
+  comboCount = 0;
+}
+
+// ─── Input ────────────────────────────────────────────────────────────────────
+let pointerStartX = 0, pointerStartY = 0;
+let pointerDown = false;
+
+canvas.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  const r = canvas.getBoundingClientRect();
+  pointerStartX = e.clientX - r.left;
+  pointerStartY = e.clientY - r.top;
+  pointerDown = true;
+  if (state === 'start') { state = 'playing'; initGame(); return; }
+  if (state === 'gameover') { state = 'playing'; initGame(); return; }
+  if (state === 'playing' && turnReady) {
+    aimActive = true;
+    aimX = pointerStartX;
+    aimY = pointerStartY;
+  }
+});
+
+canvas.addEventListener('pointermove', e => {
+  if (!pointerDown || !aimActive) return;
+  const r = canvas.getBoundingClientRect();
+  aimX = e.clientX - r.left;
+  aimY = e.clientY - r.top;
+});
+
+canvas.addEventListener('pointerup', e => {
+  pointerDown = false;
+  if (!aimActive || state !== 'playing' || !turnReady) { aimActive = false; return; }
+  aimActive = false;
+  const r = canvas.getBoundingClientRect();
+  const ex = e.clientX - r.left;
+  const ey = e.clientY - r.top;
+  let dx = ex - launchX;
+  let dy = ey - LAUNCH_Y;
+  // Force upward
+  if (dy >= -20) { dy = -Math.max(40, Math.abs(dx)); }
+  startFiring(dx, dy);
+});
+
+canvas.addEventListener('pointercancel', () => { pointerDown = false; aimActive = false; });
+
+document.addEventListener('keydown', e => {
+  if (e.code === 'Space' || e.code === 'Enter') {
+    if (state === 'start') { state = 'playing'; initGame(); return; }
+    if (state === 'gameover') { state = 'playing'; initGame(); return; }
+  }
+});
+
+// ─── Drawing ──────────────────────────────────────────────────────────────────
+function drawBG() {
+  const grad = ctx.createLinearGradient(0, 0, 0, H);
+  grad.addColorStop(0, hslStr(220, 60, 7));
+  grad.addColorStop(1, hslStr(210, 40, 12));
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, H);
+
+  // Aurora effect subtle
+  const aGrad = ctx.createLinearGradient(0, 0, W, H * 0.4);
+  aGrad.addColorStop(0, hslStr((hue + 20) % 360, 70, 30, 0.07));
+  aGrad.addColorStop(1, hslStr((hue + 80) % 360, 70, 30, 0.03));
+  ctx.fillStyle = aGrad;
+  ctx.fillRect(0, 0, W, H * 0.4);
+}
+
+function drawDangerLine() {
+  const y = brickY(DANGER_ROW);
+  ctx.save();
+  ctx.strokeStyle = hslStr(0, 80, 55, 0.5);
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([8, 6]);
+  ctx.beginPath();
+  ctx.moveTo(0, y); ctx.lineTo(W, y);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.restore();
+}
+
+function drawBrick(b) {
+  const { x, y, w, h, hp, maxHP, hue: bh, frozen, frosted, brittle } = b;
+  ctx.save();
+
+  // Frozen overlay color
+  const bHue = frozen ? 195 : bh;
+  const bSat = frozen ? 85 : 80;
+  const bLit = frozen ? 70 : 55;
+
+  // Glow
+  ctx.shadowColor = hslStr(bHue, bSat, bLit, 0.7);
+  ctx.shadowBlur = frozen ? 14 : 8;
+
+  // Brick body
+  const ratio = hp / maxHP;
+  ctx.fillStyle = hslStr(bHue, bSat, Math.floor(30 + ratio * 30));
+  roundRect(ctx, x, y, w, h, 5);
+  ctx.fill();
+
+  // Frost overlay
+  if (frozen || frosted) {
+    ctx.fillStyle = hslStr(195, 90, 85, frozen ? 0.35 : 0.15);
+    roundRect(ctx, x, y, w, h, 5);
+    ctx.fill();
+  }
+
+  // Brittle cracks visual
+  if (brittle) {
+    ctx.strokeStyle = hslStr(195, 80, 90, 0.5);
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x + w * 0.3, y); ctx.lineTo(x + w * 0.5, y + h * 0.5); ctx.lineTo(x + w * 0.7, y + h);
+    ctx.moveTo(x + w * 0.7, y); ctx.lineTo(x + w * 0.45, y + h * 0.5);
+    ctx.stroke();
+  }
+
+  // HP text
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = '#fff';
+  ctx.font = `bold ${Math.floor(h * 0.45)}px sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(hp, x + w / 2, y + h / 2);
+
+  ctx.restore();
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.arcTo(x + w, y, x + w, y + r, r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
+  ctx.lineTo(x + r, y + h);
+  ctx.arcTo(x, y + h, x, y + h - r, r);
+  ctx.lineTo(x, y + r);
+  ctx.arcTo(x, y, x + r, y, r);
+  ctx.closePath();
+}
+
+function drawPickup(pk) {
+  ctx.save();
+  ctx.shadowColor = hslStr(195, 100, 80, 0.9);
+  ctx.shadowBlur = 16;
+  ctx.beginPath();
+  ctx.arc(pk.x, pk.y, ORBS_R, 0, Math.PI * 2);
+  const g = ctx.createRadialGradient(pk.x - 2, pk.y - 3, 1, pk.x, pk.y, ORBS_R);
+  g.addColorStop(0, 'hsl(195,100%,92%)');
+  g.addColorStop(0.6, 'hsl(200,90%,65%)');
+  g.addColorStop(1, 'hsl(210,80%,45%)');
+  ctx.fillStyle = g;
+  ctx.fill();
+  // Snowflake icon
+  ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+  ctx.lineWidth = 1.2;
+  for (let i = 0; i < 3; i++) {
+    const a = (i * Math.PI) / 3;
+    ctx.beginPath();
+    ctx.moveTo(pk.x + Math.cos(a) * (ORBS_R - 3), pk.y + Math.sin(a) * (ORBS_R - 3));
+    ctx.lineTo(pk.x - Math.cos(a) * (ORBS_R - 3), pk.y - Math.sin(a) * (ORBS_R - 3));
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawPellet(p) {
+  ctx.save();
+  // Trail
+  for (let i = 0; i < p.trail.length; i++) {
+    const t = i / p.trail.length;
+    const tr = p.trail[i];
+    ctx.beginPath();
+    ctx.arc(tr.x, tr.y, PELLET_R * t * 0.8, 0, Math.PI * 2);
+    ctx.fillStyle = hslStr(195, 90, 80, t * 0.4);
+    ctx.fill();
+  }
+  // Core
+  ctx.shadowColor = 'hsl(195,100%,85%)';
+  ctx.shadowBlur = 12;
+  const g = ctx.createRadialGradient(p.x - 1, p.y - 1, 0, p.x, p.y, PELLET_R);
+  g.addColorStop(0, '#e8f8ff');
+  g.addColorStop(0.5, '#60d0f0');
+  g.addColorStop(1, '#1a90c0');
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, PELLET_R, 0, Math.PI * 2);
+  ctx.fillStyle = g;
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawParticle(pt) {
+  ctx.save();
+  ctx.globalAlpha = pt.life;
+  if (pt.type === 'shard') {
+    ctx.translate(pt.x, pt.y);
+    ctx.rotate(pt.ang);
+    ctx.beginPath();
+    ctx.moveTo(0, -pt.r);
+    ctx.lineTo(pt.r * 0.6, pt.r * 0.7);
+    ctx.lineTo(-pt.r * 0.6, pt.r * 0.7);
+    ctx.closePath();
+    ctx.fillStyle = hslStr(pt.hue, pt.sat, pt.lit);
+    ctx.shadowColor = hslStr(pt.hue, pt.sat, pt.lit, 0.7);
+    ctx.shadowBlur = 6;
+    ctx.fill();
+  } else {
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, pt.r * pt.life, 0, Math.PI * 2);
+    ctx.fillStyle = hslStr(pt.hue, pt.sat, pt.lit);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  ctx.restore();
+}
+
+function drawAimLine() {
+  if (!aimActive || !turnReady) return;
+  let dx = aimX - launchX;
+  let dy = aimY - LAUNCH_Y;
+  if (dy >= -20) dy = -Math.max(40, Math.abs(dx));
+  const mag = Math.sqrt(dx * dx + dy * dy);
+  const ndx = dx / mag, ndy = dy / mag;
+
+  ctx.save();
+  ctx.strokeStyle = hslStr(195, 90, 80, 0.6);
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([6, 8]);
+  ctx.beginPath();
+  let bx = launchX, by = LAUNCH_Y;
+  const steps = 8;
+  const stepLen = 40;
+  for (let i = 0; i < steps; i++) {
+    let nx = bx + ndx * stepLen;
+    let ny = by + ndy * stepLen;
+    // Simple wall reflection for dotted line
+    if (nx < PELLET_R) { nx = PELLET_R; }
+    if (nx > W - PELLET_R) { nx = W - PELLET_R; }
+    ctx.lineTo(nx, ny);
+    bx = nx; by = ny;
+    if (by < TOP_PAD) break;
+  }
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Aim circle at launch point
+  ctx.beginPath();
+  ctx.arc(launchX, LAUNCH_Y, PELLET_R + 3, 0, Math.PI * 2);
+  ctx.strokeStyle = hslStr(195, 90, 80, 0.9);
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawHUD() {
+  ctx.save();
+  ctx.fillStyle = 'rgba(5,15,30,0.6)';
+  ctx.fillRect(0, 0, W, TOP_PAD);
+
+  ctx.fillStyle = '#c8e8ff';
+  ctx.font = `bold ${Math.floor(H * 0.025)}px sans-serif`;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`SCORE: ${score}`, 12, TOP_PAD / 2);
+
+  ctx.textAlign = 'center';
+  ctx.fillText(`TURN ${turn}`, W / 2, TOP_PAD / 2);
+
+  ctx.textAlign = 'right';
+  ctx.fillText(`ORBS: ${pelletCount}  BEST: ${best}`, W - 12, TOP_PAD / 2);
+
+  ctx.restore();
+}
+
+function drawLaunchPad() {
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(launchX, LAUNCH_Y, PELLET_R + 5, 0, Math.PI * 2);
+  ctx.strokeStyle = hslStr(195, 90, 70, 0.5);
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawFloatTexts() {
+  floatTexts.forEach(ft => {
+    ctx.save();
+    ctx.globalAlpha = ft.life;
+    ctx.fillStyle = hslStr(ft.hue, 90, 70);
+    ctx.font = `bold ${Math.floor(H * 0.028)}px sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.shadowColor = hslStr(ft.hue, 80, 50, 0.8);
+    ctx.shadowBlur = 10;
+    ctx.fillText(ft.text, ft.x, ft.y);
+    ctx.globalAlpha = 1;
+    ctx.restore();
+  });
+}
+
+function drawStartScreen() {
+  ctx.save();
+  ctx.fillStyle = 'rgba(5,13,25,0.85)';
+  ctx.fillRect(0, 0, W, H);
+
+  // Title
+  const titleY = H * 0.3;
+  ctx.font = `bold ${Math.floor(H * 0.09)}px sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const tg = ctx.createLinearGradient(W / 2 - 100, 0, W / 2 + 100, 0);
+  tg.addColorStop(0, 'hsl(195,100%,75%)');
+  tg.addColorStop(0.5, 'hsl(210,100%,90%)');
+  tg.addColorStop(1, 'hsl(225,90%,70%)');
+  ctx.fillStyle = tg;
+  ctx.shadowColor = 'hsl(200,100%,70%)';
+  ctx.shadowBlur = 24;
+  ctx.fillText('POLAR', W / 2, titleY);
+  ctx.fillText('BLAST', W / 2, titleY + H * 0.1);
+
+  ctx.shadowBlur = 0;
+  ctx.font = `${Math.floor(H * 0.035)}px sans-serif`;
+  ctx.fillStyle = 'rgba(150,210,255,0.8)';
+  ctx.fillText('Avalanche Shot', W / 2, titleY + H * 0.2);
+
+  // Tap to start
+  const pulse = 0.7 + 0.3 * Math.sin(performance.now() / 400);
+  ctx.globalAlpha = pulse;
+  ctx.font = `bold ${Math.floor(H * 0.04)}px sans-serif`;
+  ctx.fillStyle = '#a0e4ff';
+  ctx.fillText('Tap to Start', W / 2, H * 0.65);
+  ctx.globalAlpha = 1;
+
+  // Instructions
+  ctx.font = `${Math.floor(H * 0.025)}px sans-serif`;
+  ctx.fillStyle = 'rgba(140,195,230,0.6)';
+  ctx.fillText('Drag to aim · Release to fire', W / 2, H * 0.73);
+  ctx.fillText('Break bricks · Collect snow orbs', W / 2, H * 0.78);
+
+  ctx.restore();
+}
+
+function drawGameOverScreen() {
+  ctx.save();
+  ctx.fillStyle = 'rgba(5,13,25,0.88)';
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.font = `bold ${Math.floor(H * 0.07)}px sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = 'hsl(0,80%,65%)';
+  ctx.shadowColor = 'hsl(0,80%,50%)';
+  ctx.shadowBlur = 18;
+  ctx.fillText('GAME OVER', W / 2, H * 0.3);
+
+  ctx.shadowBlur = 0;
+  ctx.font = `${Math.floor(H * 0.04)}px sans-serif`;
+  ctx.fillStyle = '#a8d8f8';
+  ctx.fillText(`Score: ${score}`, W / 2, H * 0.44);
+  ctx.fillText(`Best: ${best}`, W / 2, H * 0.51);
+  ctx.fillText(`Turn: ${turn}`, W / 2, H * 0.58);
+
+  const pulse = 0.7 + 0.3 * Math.sin(performance.now() / 400);
+  ctx.globalAlpha = pulse;
+  ctx.font = `bold ${Math.floor(H * 0.04)}px sans-serif`;
+  ctx.fillStyle = '#80d0ff';
+  ctx.fillText('Tap to Retry', W / 2, H * 0.7);
+  ctx.globalAlpha = 1;
+
+  ctx.restore();
+}
+
+// ─── Firing Ticker ────────────────────────────────────────────────────────────
+let lastFireTick = 0;
+const FIRE_INTERVAL = 80; // ms between pellets
+
+function tickFiring(now) {
+  if (!firing) return;
+  if (firingQueue <= 0) {
+    // All pellets fired, wait for them to land
+    const allGone = pellets.every(p => !p.alive || p.landed);
+    if (allGone && pellets.length > 0) {
+      firing = false;
+      endTurn();
+    }
+    return;
+  }
+  if (now - lastFireTick >= FIRE_INTERVAL) {
+    lastFireTick = now;
+    pellets.push(makePellet(launchX, LAUNCH_Y - PELLET_R, fireDX * pelletSpeed, fireDY * pelletSpeed));
+    firingQueue--;
+  }
+}
+
+// ─── Main Loop ────────────────────────────────────────────────────────────────
+let lastTime = 0;
+
+function loop(now) {
+  requestAnimationFrame(loop);
+  const dt = Math.min(now - lastTime, 50);
+  lastTime = now;
+
+  // Screen shake
+  let sx = 0, sy = 0;
+  if (shakeFrames > 0) {
+    sx = (Math.random() - 0.5) * 2 * shakeMag;
+    sy = (Math.random() - 0.5) * 2 * shakeMag;
+    shakeFrames--;
+    if (shakeFrames === 0) shakeMag = 0;
+  }
+
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  drawBG();
+
+  if (state === 'start') {
+    drawStartScreen();
+    ctx.restore();
+    return;
+  }
+
+  if (state === 'gameover') {
+    // Draw frozen game state behind overlay
+    drawDangerLine();
+    bricks.forEach(drawBrick);
+    pickups.forEach(drawPickup);
+    drawGameOverScreen();
+    ctx.restore();
+    return;
+  }
+
+  // Playing
+  drawDangerLine();
+
+  // Update particles
+  particles.forEach(pt => {
+    pt.x += pt.vx; pt.y += pt.vy;
+    pt.vy += 0.12;
+    if (pt.type === 'shard') pt.ang += pt.spin;
+    pt.life -= pt.decay;
+  });
+  particles = particles.filter(p => p.life > 0);
+
+  // Update float texts
+  floatTexts.forEach(ft => { ft.y -= 0.8; ft.life -= ft.decay; });
+  floatTexts = floatTexts.filter(f => f.life > 0);
+
+  tickFiring(now);
+  updatePellets(dt);
+
+  // Draw
+  bricks.forEach(drawBrick);
+  pickups.forEach(drawPickup);
+  particles.forEach(drawParticle);
+  pellets.filter(p => p.alive).forEach(drawPellet);
+  drawFloatTexts();
+  drawAimLine();
+  drawLaunchPad();
+  drawHUD();
+
+  ctx.restore();
+}
+
+requestAnimationFrame(loop);
+
+})();
+</script>
+</body>
+</html>
